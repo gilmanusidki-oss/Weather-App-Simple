@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aplikasi Cuaca Modern</title>
+    
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Chart.js for the rain graph -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <!-- Lucide Icons (FIXED) -->
+    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0B131E;
+        }
+        .glassmorphism {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        /* Custom scrollbar for hourly forecast */
+        .hourly-forecast-container::-webkit-scrollbar {
+            height: 4px;
+        }
+        .hourly-forecast-container::-webkit-scrollbar-thumb {
+            background-color: rgba(255, 255, 255, 0.2);
+            border-radius: 10px;
+        }
+        .hourly-forecast-container {
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+        }
+    </style>
+</head>
+<body class="text-white flex items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-sm mx-auto bg-[#1A222E] rounded-3xl shadow-2xl p-6 space-y-6">
+        
+        <!-- Header & Search -->
+        <header class="flex items-center justify-between">
+             <div class="flex items-center gap-2">
+                <i data-lucide="map-pin" class="w-5 h-5 text-white/60"></i>
+                <input type="text" id="city-input" placeholder="Cari kota..." class="bg-transparent focus:outline-none placeholder-white/60 text-lg font-medium">
+            </div>
+            <button id="search-btn" class="p-2 -mr-2">
+                <i data-lucide="search" class="w-6 h-6 text-white/80"></i>
+            </button>
+        </header>
+
+        <main id="app-container" class="space-y-6">
+            <!-- Loader -->
+            <div id="loader" class="flex justify-center items-center py-20">
+                <div class="w-12 h-12 border-4 border-t-transparent border-white/50 rounded-full animate-spin"></div>
+            </div>
+            
+            <!-- Error Message -->
+            <div id="error-message" class="hidden text-center bg-red-500/30 p-4 rounded-lg">
+                <h3 class="font-bold">Kota tidak ditemukan!</h3>
+                <p class="text-sm">Silakan coba lagi.</p>
+            </div>
+
+            <!-- Weather Content (hidden by default) -->
+            <div id="weather-content" class="hidden space-y-6">
+                <!-- Current Weather -->
+                <section class="text-center space-y-2">
+                    <p id="current-date" class="font-medium text-white/60">Sabtu, 3 Agu</p>
+                    <div class="flex items-center justify-center gap-2">
+                        <img id="current-weather-icon" src="https://openweathermap.org/img/wn/01d@4x.png" alt="Weather Icon" class="w-24 h-24 -ml-4">
+                        <h1 id="current-temperature" class="text-7xl font-bold tracking-tighter">30°<span class="text-5xl font-medium align-top">c</span></h1>
+                    </div>
+                    <p id="current-city" class="text-xl font-semibold">Allentown, New Mexico</p>
+                </section>
+
+                <!-- Hourly Forecast -->
+                <section>
+                    <div class="flex justify-between items-center mb-3">
+                        <h2 class="font-bold text-lg">Hari Ini</h2>
+                        <!-- Placeholder for more tabs if needed -->
+                    </div>
+                    <div id="hourly-forecast" class="hourly-forecast-container flex gap-3 overflow-x-auto pb-2">
+                        <!-- Hourly cards will be injected here by JS -->
+                    </div>
+                </section>
+
+                <!-- Chance of Rain Chart -->
+                <section>
+                    <h2 class="font-bold text-lg mb-3">Peluang Hujan</h2>
+                    <div class="h-40">
+                        <canvas id="rainChart"></canvas>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        // --- PENGATURAN & KUNCI API ---
+        const apiKey = "0f6fd25489b1a73bedef19c5a3957683"; // Ganti dengan API Key Anda yang valid
+        const weatherApiUrl = "https://api.openweathermap.org/data/2.5/weather?units=metric&lang=id&q=";
+        const forecastApiUrl = "https://api.openweathermap.org/data/2.5/forecast?units=metric&lang=id&q=";
+
+        // --- ELEMEN DOM ---
+        const cityInput = document.getElementById('city-input');
+        const searchBtn = document.getElementById('search-btn');
+        const loader = document.getElementById('loader');
+        const errorMessage = document.getElementById('error-message');
+        const weatherContent = document.getElementById('weather-content');
+
+        // Elemen untuk data cuaca
+        const currentDateEl = document.getElementById('current-date');
+        const currentTempEl = document.getElementById('current-temperature');
+        const currentCityEl = document.getElementById('current-city');
+        const currentWeatherIconEl = document.getElementById('current-weather-icon');
+        const hourlyForecastContainer = document.getElementById('hourly-forecast');
+        
+        // --- CHART.JS INSTANCE ---
+        let rainChartInstance = null;
+
+        // --- FUNGSI UTAMA UNTUK MENDAPATKAN DATA ---
+        async function getWeatherData(city) {
+            loader.style.display = 'flex';
+            errorMessage.classList.add('hidden');
+            weatherContent.classList.add('hidden');
+
+            try {
+                // Mengambil data cuaca saat ini dan ramalan secara bersamaan
+                const [weatherResponse, forecastResponse] = await Promise.all([
+                    fetch(weatherApiUrl + city + `&appid=${apiKey}`),
+                    fetch(forecastApiUrl + city + `&appid=${apiKey}`)
+                ]);
+
+                if (!weatherResponse.ok || !forecastResponse.ok) {
+                    throw new Error('Kota tidak ditemukan atau terjadi kesalahan jaringan.');
+                }
+
+                const weatherData = await weatherResponse.json();
+                const forecastData = await forecastResponse.json();
+
+                updateUI(weatherData, forecastData);
+                weatherContent.classList.remove('hidden');
+
+            } catch (error) {
+                console.error("Error fetching weather data:", error);
+                errorMessage.classList.remove('hidden');
+            } finally {
+                loader.style.display = 'none';
+            }
+        }
+
+        // --- FUNGSI UNTUK MEMPERBARUI TAMPILAN ---
+        function updateUI(weather, forecast) {
+            // Update Current Weather
+            const now = new Date();
+            currentDateEl.textContent = now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short' });
+            currentTempEl.innerHTML = `${Math.round(weather.main.temp)}°<span class="text-5xl font-medium align-top">c</span>`;
+            currentCityEl.textContent = `${weather.name}, ${weather.sys.country}`;
+            currentWeatherIconEl.src = `https://openweathermap.org/img/wn/${weather.weather[0].icon}@4x.png`;
+
+            // Update Hourly Forecast (mengambil 8 data pertama = 24 jam)
+            hourlyForecastContainer.innerHTML = '';
+            const next24Hours = forecast.list.slice(0, 8);
+            next24Hours.forEach(item => {
+                const date = new Date(item.dt * 1000);
+                const hour = date.getHours().toString().padStart(2, '0');
+                
+                const card = `
+                    <div class="flex-shrink-0 text-center glassmorphism rounded-2xl p-3 w-24 space-y-1">
+                        <p class="font-medium text-white/80">${hour}:00</p>
+                        <img src="https://openweathermap.org/img/wn/${item.weather[0].icon}@2x.png" alt="" class="w-12 h-12 mx-auto">
+                        <p class="font-bold text-xl">${Math.round(item.main.temp)}°</p>
+                    </div>
+                `;
+                hourlyForecastContainer.innerHTML += card;
+            });
+
+            // Update Rain Chart
+            updateRainChart(next24Hours);
+        }
+
+        // --- FUNGSI UNTUK MEMBUAT/MEMPERBARUI GRAFIK ---
+        function updateRainChart(hourlyData) {
+            const ctx = document.getElementById('rainChart').getContext('2d');
+            
+            const labels = hourlyData.map(item => new Date(item.dt * 1000).getHours().toString().padStart(2, '0') + ':00');
+            const dataPoints = hourlyData.map(item => item.pop * 100); // pop = Probability of Precipitation
+
+            if (rainChartInstance) {
+                rainChartInstance.destroy();
+            }
+
+            rainChartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'Peluang Hujan (%)',
+                        data: dataPoints,
+                        borderColor: '#5fa8d3',
+                        backgroundColor: 'rgba(95, 168, 211, 0.2)',
+                        tension: 0.4,
+                        fill: true,
+                        pointRadius: 0,
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { display: false }
+                    },
+                    scales: {
+                        x: {
+                            grid: { display: false },
+                            ticks: { color: 'rgba(255, 255, 255, 0.5)' }
+                        },
+                        y: {
+                            beginAtZero: true,
+                            max: 100,
+                            grid: { color: 'rgba(255, 255, 255, 0.1)' },
+                            ticks: { 
+                                color: 'rgba(255, 255, 255, 0.5)',
+                                callback: function(value) { return value + '%' }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // --- EVENT LISTENERS ---
+        searchBtn.addEventListener('click', () => {
+            if (cityInput.value) getWeatherData(cityInput.value);
+        });
+
+        cityInput.addEventListener('keyup', (event) => {
+            if (event.key === 'Enter' && cityInput.value) {
+                getWeatherData(cityInput.value);
+            }
+        });
+
+        // --- INISIALISASI ---
+        document.addEventListener('DOMContentLoaded', () => {
+            lucide.createIcons(); // Inisialisasi ikon
+            getWeatherData('Jakarta'); // Muat data untuk kota default
+        });
+
+    </script>
+</body>
+</html>
